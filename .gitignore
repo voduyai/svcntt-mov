@@ -1,0 +1,17 @@
+# Dữ liệu chạy thật / dev (tài khoản, mật khẩu) — không bao giờ commit
+data/
+*.db
+*.db-journal
+dev-credentials.txt
+
+# Bản build
+dist/
+
+# Python
+__pycache__/
+*.pyc
+
+# Công cụ / file cá nhân
+.claude/
+.impeccable/
+player.html

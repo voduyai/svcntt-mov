@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Đăng nhập · svcntt-mov</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body class="auth-page">
+<main class="auth">
+  <div class="logo auth-logo">SVCNTT<span>MOV</span></div>
+
+  <div class="auth-card">
+    <div class="auth-tabs" role="tablist" id="tabs" hidden>
+      <button type="button" role="tab" id="tab-login" aria-selected="true" data-mode="login">Đăng nhập</button>
+      <button type="button" role="tab" id="tab-register" aria-selected="false" data-mode="register">Đăng ký</button>
+    </div>
+    <h1 class="auth-title" id="title">Đăng nhập</h1>
+
+    <form id="form" class="form" novalidate>
+      <label class="field">
+        <span>Tên đăng nhập</span>
+        <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32">
+      </label>
+      <label class="field">
+        <span>Mật khẩu</span>
+        <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128">
+      </label>
+      <label class="field" id="confirm-field" hidden>
+        <span>Nhập lại mật khẩu</span>
+        <input name="confirm" type="password" autocomplete="new-password" maxlength="128">
+      </label>
+      <label class="check" id="remember-field">
+        <input name="remember" type="checkbox"> Ghi nhớ đăng nhập 30 ngày
+      </label>
+      <p class="form-msg" id="msg" role="alert" aria-live="assertive"></p>
+      <button class="btn btn-primary btn-block" id="submit" type="submit">Đăng nhập</button>
+    </form>
+
+    <p class="auth-note" id="note">Chưa có tài khoản? Liên hệ quản trị viên để được cấp.</p>
+  </div>
+</main>
+<script src="assets/login.js"></script>
+</body>
+</html>

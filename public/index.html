@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>svcntt-mov</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://vsmov.com">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-inner wrap">
+    <a class="logo" href="#/" aria-label="svcntt-mov, trang chủ">SVCNTT<span>MOV</span></a>
+    <form class="search" id="search-form" role="search">
+      <input id="search-input" type="search" placeholder="Tìm phim… (nhấn / để gõ)" aria-label="Tìm phim" autocomplete="off">
+      <button type="submit" aria-label="Tìm">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+    </form>
+    <nav class="nav" id="nav" aria-label="Danh mục">
+      <a href="#/">Trang chủ</a>
+      <a href="#/danh-sach/phim-bo">Phim bộ</a>
+      <a href="#/danh-sach/phim-le">Phim lẻ</a>
+      <a href="#/danh-sach/phim-chieu-rap">Chiếu rạp</a>
+      <a href="#/the-loai/hoat-hinh">Hoạt hình</a>
+      <details class="dd"><summary>Thể loại</summary><div class="dd-menu" id="menu-genres"></div></details>
+      <details class="dd"><summary>Quốc gia</summary><div class="dd-menu" id="menu-countries"></div></details>
+      <details class="dd"><summary>Năm</summary><div class="dd-menu dd-years" id="menu-years"></div></details>
+      <a href="#/xem-sau">Xem sau</a>
+      <a href="#/lich-su">Lịch sử</a>
+      <details class="dd dd-user" id="user-menu" hidden>
+        <summary id="user-name">Tài khoản</summary>
+        <div class="dd-menu dd-menu-user">
+          <a href="#/tai-khoan">Tài khoản của tôi</a>
+          <a href="#/quan-tri" id="admin-link" hidden>Quản trị</a>
+          <button type="button" data-action="logout">Đăng xuất</button>
+        </div>
+      </details>
+    </nav>
+  </div>
+</header>
+
+<main id="app" class="wrap" tabindex="-1"></main>
+
+<footer class="foot wrap">
+  Dữ liệu phim từ <a href="https://vsmov.com" target="_blank" rel="noopener noreferrer">vsmov.com</a>. svcntt-mov không lưu trữ video.
+</footer>
+
+<script src="assets/app.js"></script>
+</body>
+</html>
