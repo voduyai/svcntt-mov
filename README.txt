@@ -30,6 +30,7 @@ TRIỂN KHAI LÊN ALMALINUX 8/9 (Rocky, RHEL cũng được)
      dnf -y install unzip && unzip svcntt-mov.zip && cd svcntt-mov
 2. Chạy một trong các lệnh (bằng root):
      sudo bash deploy/almalinux/install.sh                         nginx, vào bằng IP
+     sudo bash deploy/almalinux/install.sh --listen 31911          nginx nghe cổng 31911 (thay 80)
      sudo bash deploy/almalinux/install.sh --web apache            Apache httpd
      sudo bash deploy/almalinux/install.sh --domain phim.vd.vn     có tên miền
      sudo bash deploy/almalinux/install.sh --domain phim.vd.vn --https email@vd.vn
@@ -41,7 +42,11 @@ TRIỂN KHAI LÊN ALMALINUX 8/9 (Rocky, RHEL cũng được)
    /opt/svcntt-mov, dữ liệu vào /var/lib/svcntt-mov, tạo dịch vụ systemd
    "svcntt-mov", cấu hình nginx/Apache, bật SELinux httpd_can_network_connect,
    mở firewalld, rồi hỏi tạo tài khoản quản trị.
+   --listen: script tự gán cổng cho SELinux (semanage http_port_t) và mở trên firewalld.
+   Không dùng chung được với --https (Let's Encrypt cần cổng 80).
+   Nhớ mở cùng cổng ở tường lửa của nhà cung cấp máy chủ (Security Group...) nếu có.
 3. Cập nhật code: giải nén bản mới, chạy lại đúng lệnh ở bước 2. Tài khoản giữ nguyên.
+   Đổi chế độ (vd. --web none sang nginx): chạy lệnh mới, cấu hình cũ tự được dọn.
 4. Gỡ: sudo bash deploy/almalinux/install.sh --uninstall
 
 Quản lý trên máy chủ:

@@ -4,6 +4,7 @@
 #
 #  Chạy bằng root, từ thư mục đã giải nén:
 #    sudo bash deploy/almalinux/install.sh                      # nginx, truy cập bằng IP
+#    sudo bash deploy/almalinux/install.sh --listen 31911       # nginx nghe cổng 31911 thay vì 80
 #    sudo bash deploy/almalinux/install.sh --web apache         # dùng Apache httpd
 #    sudo bash deploy/almalinux/install.sh --domain phim.vd.vn  # có tên miền
 #    sudo bash deploy/almalinux/install.sh --domain phim.vd.vn --https ban@vd.vn
@@ -26,6 +27,7 @@ HTTPD_CONF=/etc/httpd/conf.d/svcntt-mov.conf
 WEB=nginx
 DOMAIN=""
 PORT=8080
+LISTEN=80
 EMAIL=""
 UNINSTALL=0
 
@@ -34,13 +36,14 @@ c_ok()   { printf '    \033[32mOK\033[0m %s\n' "$*"; }
 c_warn() { printf '    \033[33m!! %s\033[0m\n' "$*"; }
 die()    { printf '\n\033[31mLỖI: %s\033[0m\n' "$*" >&2; exit 1; }
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --web)       WEB="${2:-}"; shift 2 ;;
     --domain)    DOMAIN="${2:-}"; shift 2 ;;
     --port)      PORT="${2:-}"; shift 2 ;;
+    --listen)    LISTEN="${2:-}"; shift 2 ;;
     --https)     EMAIL="${2:-}"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help)   usage 0 ;;
@@ -54,9 +57,51 @@ case "$WEB" in nginx|apache|none) ;; *) die "--web chỉ nhận nginx, apache ho
 [[ -z "$DOMAIN" || "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || die "--domain không hợp lệ: $DOMAIN"
 [ -z "$EMAIL" ] || [ -n "$DOMAIN" ] || die "--https cần đi kèm --domain"
 [ -z "$EMAIL" ] || [ "$WEB" != none ] || die "--https cần --web nginx hoặc apache"
+[[ "$LISTEN" =~ ^[0-9]+$ ]] && [ "$LISTEN" -ge 1 ] && [ "$LISTEN" -le 65535 ] || die "--listen phải là số 1–65535"
+[ "$LISTEN" = 80 ] || [ "$WEB" != none ] || die "--listen dùng cho nginx/apache; không web server thì dùng --port"
+[ "$LISTEN" = 80 ] || [ -z "$EMAIL" ] || die "--https cần cổng 80 (Let's Encrypt kiểm tra qua cổng 80), bỏ --listen"
+[ "$WEB" = none ] || [ "$LISTEN" != "$PORT" ] || die "--listen ($LISTEN) phải khác --port của app ($PORT)"
 
 selinux_on() { command -v getenforce >/dev/null && [ "$(getenforce)" != "Disabled" ]; }
 firewalld_on() { systemctl is-active --quiet firewalld 2>/dev/null; }
+
+# Bỏ cấu hình svcntt-mov của nginx / Apache (khi gỡ, hoặc khi đổi sang chế độ khác)
+drop_nginx_conf() {
+  [ -f "$NGINX_CONF" ] || return 0
+  rm -f "$NGINX_CONF"
+  systemctl is-active --quiet nginx && systemctl reload nginx 2>/dev/null || true
+  c_ok "đã bỏ cấu hình nginx cũ ($NGINX_CONF)"
+}
+drop_apache_conf() {
+  [ -f "$HTTPD_CONF" ] || return 0
+  rm -f "$HTTPD_CONF" /etc/httpd/conf.d/svcntt-mov-le-ssl.conf
+  systemctl is-active --quiet httpd && systemctl reload httpd 2>/dev/null || true
+  c_ok "đã bỏ cấu hình Apache cũ ($HTTPD_CONF)"
+}
+
+# SELinux chỉ cho nginx/httpd nghe các cổng thuộc loại http_port_t
+selinux_allow_listen() {
+  [ "$LISTEN" = 80 ] && return 0
+  selinux_on || return 0
+  if ! command -v semanage >/dev/null; then
+    dnf -y install policycoreutils-python-utils >/dev/null || die "Không cài được semanage (policycoreutils-python-utils)"
+  fi
+  if semanage port -l | awk '$1=="http_port_t" && $2=="tcp"' | tr -s ', ' '\n\n' | grep -qx "$LISTEN"; then
+    c_ok "SELinux: cổng $LISTEN đã là http_port_t"
+  else
+    semanage port -a -t http_port_t -p tcp "$LISTEN" 2>/dev/null || semanage port -m -t http_port_t -p tcp "$LISTEN" \
+      || die "SELinux: không gán được cổng $LISTEN cho web server"
+    c_ok "SELinux: cho web server nghe cổng $LISTEN (semanage http_port_t)"
+  fi
+}
+
+# Cổng LISTEN không được có chương trình khác (ngoài nginx/httpd) đang dùng
+check_listen_free() {
+  local who
+  who="$(ss -ltnpH "sport = :$LISTEN" 2>/dev/null | grep -v -E '"(nginx|httpd)"' || true)"
+  [ -z "$who" ] || die "Cổng $LISTEN đang bị chương trình khác dùng:
+$who"
+}
 
 # ---------------------------------------------------------------------
 # Gỡ cài đặt
@@ -65,8 +110,8 @@ if [ "$UNINSTALL" -eq 1 ]; then
   c_step "Gỡ $APP_NAME"
   systemctl disable --now svcntt-mov 2>/dev/null || true
   rm -f "$UNIT"; systemctl daemon-reload
-  if [ -f "$NGINX_CONF" ]; then rm -f "$NGINX_CONF"; systemctl reload nginx 2>/dev/null || true; c_ok "đã bỏ cấu hình nginx"; fi
-  if [ -f "$HTTPD_CONF" ]; then rm -f "$HTTPD_CONF" /etc/httpd/conf.d/svcntt-mov-le-ssl.conf; systemctl reload httpd 2>/dev/null || true; c_ok "đã bỏ cấu hình Apache"; fi
+  drop_nginx_conf
+  drop_apache_conf
   rm -rf "$APP_DIR"
   c_ok "đã xoá $APP_DIR"
   if [ -d "$DATA_DIR" ]; then
@@ -170,25 +215,27 @@ setup_nginx() {
   rpm -q nginx >/dev/null 2>&1 || dnf -y install nginx >/dev/null
   local listen_opt=""
   if [ -z "$DOMAIN" ]; then
-    # Không có tên miền: site này làm site mặc định của cổng 80
+    # Không có tên miền: site này làm site mặc định của cổng $LISTEN
     listen_opt=" default_server"
-    if grep -Eq 'listen[[:space:]]+(\[::\]:)?80[[:space:]]+default_server' /etc/nginx/nginx.conf; then
+    if [ "$LISTEN" = 80 ] && grep -Eq 'listen[[:space:]]+(\[::\]:)?80[[:space:]]+default_server' /etc/nginx/nginx.conf; then
       cp -n /etc/nginx/nginx.conf /etc/nginx/nginx.conf.svcntt-bak
       sed -i -E 's/(listen[[:space:]]+(\[::\]:)?80)[[:space:]]+default_server/\1/' /etc/nginx/nginx.conf
       c_ok "bỏ default_server khỏi site mẫu trong nginx.conf (bản gốc: nginx.conf.svcntt-bak)"
     fi
   fi
-  sed -e "s/__PORT__/$PORT/g" -e "s/__SERVER_NAME__/$SERVER_NAME/g" -e "s/__LISTEN_OPT__/$listen_opt/g" \
-    "$SRC/deploy/almalinux/nginx.conf" > "$NGINX_CONF"
+  sed -e "s/__PORT__/$PORT/g" -e "s/__SERVER_NAME__/$SERVER_NAME/g" -e "s/__LISTEN__/$LISTEN/g" \
+      -e "s/__LISTEN_OPT__/$listen_opt/g" "$SRC/deploy/almalinux/nginx.conf" > "$NGINX_CONF"
   if ! nginx -t >/dev/null 2>&1; then
     nginx -t || true
     [ -f /etc/nginx/nginx.conf.svcntt-bak ] && cp /etc/nginx/nginx.conf.svcntt-bak /etc/nginx/nginx.conf
     rm -f "$NGINX_CONF"
     die "Cấu hình nginx lỗi (đã hoàn tác)"
   fi
+  selinux_allow_listen
+  check_listen_free
   systemctl enable nginx >/dev/null 2>&1
-  systemctl restart nginx
-  c_ok "nginx: $NGINX_CONF"
+  systemctl restart nginx || { journalctl -u nginx -n 15 --no-pager; die "nginx không khởi động được (xem log ở trên)"; }
+  c_ok "nginx nghe cổng $LISTEN: $NGINX_CONF"
 }
 
 setup_apache() {
@@ -196,21 +243,27 @@ setup_apache() {
   rpm -q httpd >/dev/null 2>&1 || dnf -y install httpd >/dev/null
   local sn="#ServerName (không có tên miền: dùng làm site mặc định)"
   [ -n "$DOMAIN" ] && sn="ServerName $DOMAIN"
-  sed -e "s/__PORT__/$PORT/g" -e "s|__SERVER_NAME_LINE__|$sn|" \
+  local ll="# Listen 80 đã có sẵn trong httpd.conf"
+  [ "$LISTEN" = 80 ] || ll="Listen $LISTEN"
+  sed -e "s/__PORT__/$PORT/g" -e "s/__LISTEN__/$LISTEN/g" -e "s|__LISTEN_LINE__|$ll|" -e "s|__SERVER_NAME_LINE__|$sn|" \
     "$SRC/deploy/almalinux/apache.conf" > "$HTTPD_CONF"
   if ! apachectl configtest >/dev/null 2>&1; then
     apachectl configtest || true
     rm -f "$HTTPD_CONF"
     die "Cấu hình Apache lỗi (đã hoàn tác)"
   fi
+  selinux_allow_listen
+  check_listen_free
   systemctl enable httpd >/dev/null 2>&1
-  systemctl restart httpd
-  c_ok "Apache: $HTTPD_CONF"
+  systemctl restart httpd || { journalctl -u httpd -n 15 --no-pager; die "Apache không khởi động được (xem log ở trên)"; }
+  c_ok "Apache nghe cổng $LISTEN: $HTTPD_CONF"
 }
 
+# Đổi chế độ: bỏ cấu hình của web server không còn dùng
 case "$WEB" in
-  nginx)  setup_nginx ;;
-  apache) setup_apache ;;
+  nginx)  drop_apache_conf; setup_nginx ;;
+  apache) drop_nginx_conf; setup_apache ;;
+  none)   drop_nginx_conf; drop_apache_conf ;;
 esac
 
 # ---------------------------------------------------------------------
@@ -224,15 +277,23 @@ fi
 if firewalld_on; then
   if [ "$WEB" = none ]; then
     firewall-cmd -q --permanent --add-port="$PORT/tcp"
+    OPENED="cổng $PORT"
   else
-    firewall-cmd -q --permanent --add-service=http
-    [ -n "$EMAIL" ] && firewall-cmd -q --permanent --add-service=https
+    # App chỉ nghe 127.0.0.1: đóng cổng app nếu lần cài trước (--web none) đã mở
+    firewall-cmd -q --permanent --remove-port="$PORT/tcp" 2>/dev/null || true
+    if [ "$LISTEN" = 80 ]; then
+      firewall-cmd -q --permanent --add-service=http; OPENED="http"
+    else
+      firewall-cmd -q --permanent --add-port="$LISTEN/tcp"; OPENED="cổng $LISTEN"
+    fi
+    if [ -n "$EMAIL" ]; then firewall-cmd -q --permanent --add-service=https; OPENED="$OPENED/https"; fi
   fi
   firewall-cmd -q --reload
-  c_ok "firewalld: đã mở $([ "$WEB" = none ] && echo "cổng $PORT" || echo "http$([ -n "$EMAIL" ] && echo "/https")")"
+  c_ok "firewalld: đã mở $OPENED"
 else
   c_warn "firewalld không chạy, bỏ qua bước mở cổng"
 fi
+c_warn "Nhớ mở cùng cổng đó ở tường lửa của nhà cung cấp máy chủ (nếu có)"
 
 # ---------------------------------------------------------------------
 # 6. HTTPS (Let's Encrypt)
@@ -272,7 +333,7 @@ echo
 if [ -n "$EMAIL" ]; then URL="https://$DOMAIN/"
 elif [ -n "$DOMAIN" ]; then URL="http://$DOMAIN/"
 elif [ "$WEB" = none ]; then URL="http://$(hostname -I | awk '{print $1}'):$PORT/"
-else URL="http://$(hostname -I | awk '{print $1}')/"
+else URL="http://$(hostname -I | awk '{print $1}')$([ "$LISTEN" = 80 ] || echo ":$LISTEN")/"
 fi
 printf '\033[32mXong! Mở %s\033[0m\n\n' "$URL"
 cat <<EOF
