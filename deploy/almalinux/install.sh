@@ -9,6 +9,7 @@
 #    sudo bash deploy/almalinux/install.sh --domain phim.vd.vn  # có tên miền
 #    sudo bash deploy/almalinux/install.sh --domain phim.vd.vn --https ban@vd.vn
 #                                     # + chứng chỉ HTTPS Let's Encrypt (đồng ý điều khoản LE)
+#                                     # Đã có chứng chỉ thì chạy lại vẫn giữ HTTPS, không cần --https
 #    sudo bash deploy/almalinux/install.sh --web none --port 8080  # không web server, mở thẳng cổng
 #    sudo bash deploy/almalinux/install.sh --uninstall
 #
@@ -23,6 +24,8 @@ SVC_USER=svcntt
 UNIT=/etc/systemd/system/svcntt-mov.service
 NGINX_CONF=/etc/nginx/conf.d/svcntt-mov.conf
 HTTPD_CONF=/etc/httpd/conf.d/svcntt-mov.conf
+CATCHALL_CONF=/etc/nginx/conf.d/00-default.conf
+LE_DEPLOY_HOOK=/etc/letsencrypt/renewal-hooks/deploy/svcntt-mov-reload-nginx.sh
 
 WEB=nginx
 DOMAIN=""
@@ -36,7 +39,7 @@ c_ok()   { printf '    \033[32mOK\033[0m %s\n' "$*"; }
 c_warn() { printf '    \033[33m!! %s\033[0m\n' "$*"; }
 die()    { printf '\n\033[31mLỖI: %s\033[0m\n' "$*" >&2; exit 1; }
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -61,6 +64,7 @@ case "$WEB" in nginx|apache|none) ;; *) die "--web chỉ nhận nginx, apache ho
 [ "$LISTEN" = 80 ] || [ "$WEB" != none ] || die "--listen dùng cho nginx/apache; không web server thì dùng --port"
 [ "$LISTEN" = 80 ] || [ -z "$EMAIL" ] || die "--https cần cổng 80 (Let's Encrypt kiểm tra qua cổng 80), bỏ --listen"
 [ "$WEB" = none ] || [ "$LISTEN" != "$PORT" ] || die "--listen ($LISTEN) phải khác --port của app ($PORT)"
+[ "$LISTEN" = 80 ] || [ -z "$DOMAIN" ] || [ ! -s "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ] || die "$DOMAIN đã có chứng chỉ HTTPS (cổng 80/443), bỏ --listen"
 
 selinux_on() { command -v getenforce >/dev/null && [ "$(getenforce)" != "Disabled" ]; }
 firewalld_on() { systemctl is-active --quiet firewalld 2>/dev/null; }
@@ -103,6 +107,18 @@ check_listen_free() {
 $who"
 }
 
+# Đã có chứng chỉ Let's Encrypt cho tên miền chưa
+have_cert() {
+  [ -n "$DOMAIN" ] && [ -s "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ] && [ -s "/etc/letsencrypt/live/$DOMAIN/privkey.pem" ]
+}
+
+# Các cổng mà cấu hình svcntt-mov cũ (nginx/Apache) đang nghe, để đóng trên firewalld khi đổi cổng
+old_listen_ports() {
+  { [ -f "$NGINX_CONF" ] && grep -oE '^[[:space:]]*listen[[:space:]]+(\[::\]:)?[0-9]+' "$NGINX_CONF"
+    [ -f "$HTTPD_CONF" ] && grep -oE '^[[:space:]]*Listen[[:space:]]+[0-9]+' "$HTTPD_CONF"
+  } 2>/dev/null | grep -oE '[0-9]+$' | sort -u || true
+}
+
 # ---------------------------------------------------------------------
 # Gỡ cài đặt
 # ---------------------------------------------------------------------
@@ -112,6 +128,8 @@ if [ "$UNINSTALL" -eq 1 ]; then
   rm -f "$UNIT"; systemctl daemon-reload
   drop_nginx_conf
   drop_apache_conf
+  rm -f "$LE_DEPLOY_HOOK"
+  [ -f "$CATCHALL_CONF" ] && c_warn "giữ $CATCHALL_CONF (chặn truy cập bằng IP, dùng chung cho các web khác); xoá tay nếu không cần"
   rm -rf "$APP_DIR"
   c_ok "đã xoá $APP_DIR"
   if [ -d "$DATA_DIR" ]; then
@@ -209,33 +227,90 @@ c_ok "đang chạy ở $BIND:$PORT"
 # 4. Web server phía trước
 # ---------------------------------------------------------------------
 SERVER_NAME="${DOMAIN:-_}"
+OLD_PORTS="$(old_listen_ports)"
+
+# Bỏ default_server khỏi site mẫu trong nginx.conf (để site của mình / khối chặn làm mặc định)
+strip_nginx_sample_default() {
+  if grep -Eq 'listen[[:space:]]+(\[::\]:)?80[[:space:]]+default_server' /etc/nginx/nginx.conf; then
+    cp -n /etc/nginx/nginx.conf /etc/nginx/nginx.conf.svcntt-bak
+    sed -i -E 's/(listen[[:space:]]+(\[::\]:)?80)[[:space:]]+default_server/\1/' /etc/nginx/nginx.conf
+    c_ok "bỏ default_server khỏi site mẫu trong nginx.conf (bản gốc: nginx.conf.svcntt-bak)"
+  fi
+}
+
+nginx_at_least() {  # nginx_at_least 1.19.4
+  local v; v="$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+  [ -n "$v" ] && [ "$(printf '%s\n%s\n' "$1" "$v" | sort -V | head -1)" = "$1" ]
+}
+
+# Khối mặc định dùng chung: request không đúng tên miền nào (vd. gõ IP, bot quét) bị ngắt kết nối.
+# Chỉ tạo một lần; các web khác trên máy dùng chung, nên chạy lại không ghi đè.
+CATCHALL_NEW=0
+ensure_catchall() {
+  [ -f "$CATCHALL_CONF" ] && { c_ok "đã có khối chặn truy cập bằng IP: $CATCHALL_CONF"; return 0; }
+  strip_nginx_sample_default
+  local tls=""
+  if nginx_at_least 1.19.4; then
+    tls="    listen 443 ssl http2 default_server;
+    listen [::]:443 ssl http2 default_server;
+    ssl_reject_handshake on;   # không trả chứng chỉ, bot không biết tên miền nào ở đây"
+  else
+    c_warn "nginx cũ hơn 1.19.4: chỉ chặn được ở cổng 80"
+  fi
+  cat > "$CATCHALL_CONF" <<EOF
+# Tạo bởi install.sh của svcntt-mov. Dùng chung cho mọi web trên máy:
+# request không khớp server_name của web nào (gõ IP, tên lạ, bot quét) bị ngắt kết nối (444).
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+$tls
+    server_tokens off;
+    access_log off;
+    return 444;
+}
+EOF
+  CATCHALL_NEW=1
+  c_ok "chặn truy cập bằng IP / tên miền lạ: $CATCHALL_CONF"
+}
+
+# Ghi cấu hình site: có chứng chỉ thì dùng mẫu HTTPS, chưa có thì mẫu HTTP
+write_nginx_site() {
+  local listen_opt=""
+  [ -z "$DOMAIN" ] && listen_opt=" default_server"
+  if have_cert; then
+    sed -e "s/__PORT__/$PORT/g" -e "s/__DOMAIN__/$DOMAIN/g" "$SRC/deploy/almalinux/nginx-https.conf" > "$NGINX_CONF"
+  else
+    sed -e "s/__PORT__/$PORT/g" -e "s/__SERVER_NAME__/$SERVER_NAME/g" -e "s/__LISTEN__/$LISTEN/g" \
+        -e "s/__LISTEN_OPT__/$listen_opt/g" "$SRC/deploy/almalinux/nginx.conf" > "$NGINX_CONF"
+  fi
+}
+
+nginx_test_or_revert() {
+  nginx -t >/dev/null 2>&1 && return 0
+  nginx -t || true
+  [ -f /etc/nginx/nginx.conf.svcntt-bak ] && cp /etc/nginx/nginx.conf.svcntt-bak /etc/nginx/nginx.conf
+  [ "$CATCHALL_NEW" = 1 ] && rm -f "$CATCHALL_CONF"
+  rm -f "$NGINX_CONF"
+  die "Cấu hình nginx lỗi (đã hoàn tác)"
+}
 
 setup_nginx() {
   c_step "Cấu hình nginx (reverse proxy)"
   rpm -q nginx >/dev/null 2>&1 || dnf -y install nginx >/dev/null
-  local listen_opt=""
-  if [ -z "$DOMAIN" ]; then
-    # Không có tên miền: site này làm site mặc định của cổng $LISTEN
-    listen_opt=" default_server"
-    if [ "$LISTEN" = 80 ] && grep -Eq 'listen[[:space:]]+(\[::\]:)?80[[:space:]]+default_server' /etc/nginx/nginx.conf; then
-      cp -n /etc/nginx/nginx.conf /etc/nginx/nginx.conf.svcntt-bak
-      sed -i -E 's/(listen[[:space:]]+(\[::\]:)?80)[[:space:]]+default_server/\1/' /etc/nginx/nginx.conf
-      c_ok "bỏ default_server khỏi site mẫu trong nginx.conf (bản gốc: nginx.conf.svcntt-bak)"
-    fi
+  if [ -n "$DOMAIN" ]; then
+    ensure_catchall
+  else
+    [ ! -f "$CATCHALL_CONF" ] || die "Đang có $CATCHALL_CONF chặn truy cập bằng IP. Dùng --domain, hoặc xoá file đó nếu muốn vào bằng IP."
+    [ "$LISTEN" = 80 ] && strip_nginx_sample_default
   fi
-  sed -e "s/__PORT__/$PORT/g" -e "s/__SERVER_NAME__/$SERVER_NAME/g" -e "s/__LISTEN__/$LISTEN/g" \
-      -e "s/__LISTEN_OPT__/$listen_opt/g" "$SRC/deploy/almalinux/nginx.conf" > "$NGINX_CONF"
-  if ! nginx -t >/dev/null 2>&1; then
-    nginx -t || true
-    [ -f /etc/nginx/nginx.conf.svcntt-bak ] && cp /etc/nginx/nginx.conf.svcntt-bak /etc/nginx/nginx.conf
-    rm -f "$NGINX_CONF"
-    die "Cấu hình nginx lỗi (đã hoàn tác)"
-  fi
+  write_nginx_site
+  nginx_test_or_revert
   selinux_allow_listen
   check_listen_free
   systemctl enable nginx >/dev/null 2>&1
   systemctl restart nginx || { journalctl -u nginx -n 15 --no-pager; die "nginx không khởi động được (xem log ở trên)"; }
-  c_ok "nginx nghe cổng $LISTEN: $NGINX_CONF"
+  if have_cert; then c_ok "nginx: HTTPS cho $DOMAIN (80 chuyển sang 443): $NGINX_CONF"
+  else c_ok "nginx nghe cổng $LISTEN: $NGINX_CONF"; fi
 }
 
 setup_apache() {
@@ -286,8 +361,16 @@ if firewalld_on; then
     else
       firewall-cmd -q --permanent --add-port="$LISTEN/tcp"; OPENED="cổng $LISTEN"
     fi
-    if [ -n "$EMAIL" ]; then firewall-cmd -q --permanent --add-service=https; OPENED="$OPENED/https"; fi
+    if [ -n "$EMAIL" ] || have_cert; then firewall-cmd -q --permanent --add-service=https; OPENED="$OPENED/https"; fi
   fi
+  # Đóng cổng mà cấu hình cũ từng nghe (vd. --listen 31911 trước đây)
+  for op in $OLD_PORTS; do
+    case "$op" in 80|443|"$LISTEN") continue ;; esac
+    [ "$WEB" = none ] && [ "$op" = "$PORT" ] && continue
+    if firewall-cmd -q --permanent --query-port="$op/tcp" 2>/dev/null; then
+      firewall-cmd -q --permanent --remove-port="$op/tcp"; c_ok "firewalld: đóng cổng cũ $op"
+    fi
+  done
   firewall-cmd -q --reload
   c_ok "firewalld: đã mở $OPENED"
 else
@@ -298,16 +381,32 @@ c_warn "Nhớ mở cùng cổng đó ở tường lửa của nhà cung cấp m�
 # ---------------------------------------------------------------------
 # 6. HTTPS (Let's Encrypt)
 # ---------------------------------------------------------------------
-if [ -n "$EMAIL" ]; then
+if [ "$WEB" = nginx ] && [ -n "$DOMAIN" ] && { [ -n "$EMAIL" ] || have_cert; }; then
+  c_step "HTTPS cho $DOMAIN"
+  if have_cert; then
+    c_ok "đã có chứng chỉ: /etc/letsencrypt/live/$DOMAIN/ (certbot tự gia hạn)"
+  else
+    rpm -q epel-release >/dev/null 2>&1 || dnf -y install epel-release >/dev/null
+    rpm -q certbot python3-certbot-nginx >/dev/null 2>&1 || dnf -y install certbot python3-certbot-nginx >/dev/null
+    # certonly: certbot chỉ lấy chứng chỉ, không sửa file cấu hình của mình
+    certbot certonly --nginx -d "$DOMAIN" -m "$EMAIL" --agree-tos --no-eff-email --non-interactive \
+      || die "Không lấy được chứng chỉ (xem lỗi ở trên). Web vẫn chạy bằng http://$DOMAIN/"
+    write_nginx_site
+    nginx_test_or_revert
+    systemctl reload nginx
+    c_ok "đã lấy chứng chỉ và bật HTTPS"
+  fi
+  # Gia hạn xong thì nạp lại nginx để dùng chứng chỉ mới
+  install -d -m 755 "$(dirname "$LE_DEPLOY_HOOK")"
+  printf '#!/bin/sh\n# svcntt-mov: nạp lại nginx sau khi certbot gia hạn chứng chỉ\nsystemctl reload nginx\n' > "$LE_DEPLOY_HOOK"
+  chmod 755 "$LE_DEPLOY_HOOK"
+  systemctl enable --now certbot-renew.timer >/dev/null 2>&1 || true
+  c_ok "tự gia hạn bằng certbot-renew.timer"
+elif [ -n "$EMAIL" ]; then
   c_step "Xin chứng chỉ HTTPS cho $DOMAIN"
   rpm -q epel-release >/dev/null 2>&1 || dnf -y install epel-release >/dev/null
-  if [ "$WEB" = nginx ]; then
-    dnf -y install certbot python3-certbot-nginx >/dev/null
-    certbot --nginx -d "$DOMAIN" -m "$EMAIL" --agree-tos --no-eff-email --redirect --non-interactive
-  else
-    dnf -y install certbot python3-certbot-apache mod_ssl >/dev/null
-    certbot --apache -d "$DOMAIN" -m "$EMAIL" --agree-tos --no-eff-email --redirect --non-interactive
-  fi
+  dnf -y install certbot python3-certbot-apache mod_ssl >/dev/null
+  certbot --apache -d "$DOMAIN" -m "$EMAIL" --agree-tos --no-eff-email --redirect --non-interactive
   systemctl enable --now certbot-renew.timer >/dev/null 2>&1 || true
   c_ok "HTTPS bật, tự gia hạn bằng certbot-renew.timer"
 fi
@@ -330,7 +429,7 @@ fi
 
 # ---------------------------------------------------------------------
 echo
-if [ -n "$EMAIL" ]; then URL="https://$DOMAIN/"
+if [ -n "$EMAIL" ] || { [ "$WEB" = nginx ] && have_cert; }; then URL="https://$DOMAIN/"
 elif [ -n "$DOMAIN" ]; then URL="http://$DOMAIN/"
 elif [ "$WEB" = none ]; then URL="http://$(hostname -I | awk '{print $1}'):$PORT/"
 else URL="http://$(hostname -I | awk '{print $1}')$([ "$LISTEN" = 80 ] || echo ":$LISTEN")/"

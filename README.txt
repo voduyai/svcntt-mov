@@ -37,6 +37,7 @@ TRIỂN KHAI LÊN ALMALINUX 8/9 (Rocky, RHEL cũng được)
          + chứng chỉ HTTPS miễn phí Let's Encrypt (tự gia hạn). Dùng tuỳ chọn này
            là bạn đồng ý điều khoản của Let's Encrypt. Tên miền phải trỏ về máy chủ
            và cổng 80/443 mở ra Internet.
+         Đã có chứng chỉ thì chạy lại chỉ với --domain cũng giữ HTTPS.
      sudo bash deploy/almalinux/install.sh --web none --port 8080  không web server
    Script sẽ: cài Python nếu thiếu, tạo user hệ thống "svcntt", chép code vào
    /opt/svcntt-mov, dữ liệu vào /var/lib/svcntt-mov, tạo dịch vụ systemd
@@ -45,6 +46,11 @@ TRIỂN KHAI LÊN ALMALINUX 8/9 (Rocky, RHEL cũng được)
    --listen: script tự gán cổng cho SELinux (semanage http_port_t) và mở trên firewalld.
    Không dùng chung được với --https (Let's Encrypt cần cổng 80).
    Nhớ mở cùng cổng ở tường lửa của nhà cung cấp máy chủ (Security Group...) nếu có.
+   Khi dùng --domain, script thêm:
+     - /etc/nginx/conf.d/00-default.conf: gõ IP hoặc tên miền lạ (bot quét) bị ngắt kết nối,
+       dùng chung cho mọi web trên máy, chỉ tạo một lần.
+     - Giới hạn /api/auth/login và /register: mỗi IP 10 lần/phút (dồn 5), quá thì trả 429.
+     - HSTS 6 tháng (không includeSubDomains) khi đã có HTTPS.
 3. Cập nhật code: giải nén bản mới, chạy lại đúng lệnh ở bước 2. Tài khoản giữ nguyên.
    Đổi chế độ (vd. --web none sang nginx): chạy lệnh mới, cấu hình cũ tự được dọn.
 4. Gỡ: sudo bash deploy/almalinux/install.sh --uninstall
@@ -70,6 +76,7 @@ CÁC FILE
   public/assets/login.js          đăng nhập / đăng ký
   public/assets/style.css         giao diện
   deploy/almalinux/install.sh     script cài / cập nhật / gỡ trên AlmaLinux
-  deploy/almalinux/nginx.conf     mẫu cấu hình nginx
+  deploy/almalinux/nginx.conf     mẫu cấu hình nginx (HTTP)
+  deploy/almalinux/nginx-https.conf  mẫu cấu hình nginx khi đã có chứng chỉ HTTPS
   deploy/almalinux/apache.conf    mẫu cấu hình Apache
   data/                           (tự tạo) CSDL tài khoản khi chạy trên Windows
